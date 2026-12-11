@@ -377,20 +377,26 @@ func TestStreamIteratorFunctionArgumentsFromFinalEvents(t *testing.T) {
 	argumentsDone := `{"type":"response.function_call_arguments.done","item_id":"fc_1","output_index":0,"arguments":"{\"q\":\"example\"}"}`
 	itemDone := `{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"q\":\"example\"}","status":"completed"}}`
 	completed := `{"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`
+	incomplete := strings.ReplaceAll(completed, "completed", "incomplete")
+	incompleteItem := strings.Replace(itemDone, "completed", "incomplete", 1)
 	for _, tc := range []struct {
 		name           string
 		middle         []string
+		terminal       string
 		argumentEvents int
 	}{
-		{"arguments done", []string{argumentsDone}, 1},
-		{"output item done", []string{itemDone}, 1},
-		{"both completions", []string{argumentsDone, itemDone}, 1},
-		{"streamed arguments", []string{first, second, argumentsDone, itemDone}, 2},
-		{"incomplete item", []string{strings.Replace(itemDone, "completed", "incomplete", 1)}, 0},
+		{"arguments done", []string{argumentsDone}, completed, 1},
+		{"output item done", []string{itemDone}, completed, 1},
+		{"both completions", []string{argumentsDone, itemDone}, completed, 1},
+		{"streamed arguments", []string{first, second, argumentsDone, itemDone}, completed, 2},
+		{"incomplete item", []string{incompleteItem}, completed, 0},
+		{"arguments done then incomplete item", []string{argumentsDone, incompleteItem}, completed, 0},
+		{"arguments done then incomplete response", []string{argumentsDone}, incomplete, 0},
+		{"completed item uses held arguments if empty", []string{argumentsDone, strings.Replace(itemDone, `"arguments":"{\"q\":\"example\"}"`, `"arguments":""`, 1)}, completed, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payloads := append([]string{created, added}, tc.middle...)
-			payloads = append(payloads, completed)
+			payloads = append(payloads, tc.terminal)
 			iterator := newOpenAIStreamIterator(
 				&mockStreamSource{events: parseStreamPayloads(t, payloads...)}, &llm.Config{},
 			)
@@ -400,7 +406,7 @@ func TestStreamIteratorFunctionArgumentsFromFinalEvents(t *testing.T) {
 			for iterator.Next() {
 				event := iterator.Event()
 				if event.Type == llm.EventTypeContentBlockDelta && event.Delta.Type == llm.EventDeltaTypeInputJSON {
-					assert.Equal(t, stops, 0, "tool input must precede the block stop")
+					assert.Equal(t, 0, stops, "tool input must precede the block stop")
 					deltas++
 				}
 				if event.Type == llm.EventTypeContentBlockStop {
@@ -409,15 +415,15 @@ func TestStreamIteratorFunctionArgumentsFromFinalEvents(t *testing.T) {
 				assert.NoError(t, accumulator.AddEvent(event))
 			}
 			assert.NoError(t, iterator.Err())
-			assert.Equal(t, deltas, tc.argumentEvents)
-			assert.Equal(t, stops, 1)
+			assert.Equal(t, tc.argumentEvents, deltas)
+			assert.Equal(t, 1, stops)
 			calls := accumulator.Response().ToolCalls()
 			if len(calls) != 1 {
 				t.Fatalf("expected one accumulated tool call, got %d", len(calls))
 			}
-			assert.Equal(t, calls[0].ID, "call_1")
+			assert.Equal(t, "call_1", calls[0].ID)
 			if tc.argumentEvents > 0 {
-				assert.Equal(t, string(calls[0].Input), `{"q":"example"}`)
+				assert.Equal(t, `{"q":"example"}`, string(calls[0].Input))
 			}
 		})
 	}
