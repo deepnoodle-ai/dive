@@ -45,9 +45,9 @@ type outputItemState struct {
 	IsComplete  bool
 
 	// For function_call
-	ToolCallName      string
-	ToolCallID        string // The 'call_id' (e.g. call_xxxx)
-	ToolArgumentsJson string
+	ToolCallName         string
+	ToolCallID           string // The 'call_id' (e.g. call_xxxx)
+	ToolArgumentsEmitted bool
 	// ToolCallStopped records that the function call's content_block_stop was
 	// emitted, so the block closes exactly once whether the item's done event
 	// or the end of the response closes it.
@@ -113,6 +113,24 @@ func (s *outputItemState) closeOpenBlocks() []*llm.Event {
 		stop()
 	}
 	return events
+}
+
+// finalToolArguments supplies a complete argument string only when no
+// nonempty input delta has already reached the accumulator.
+func (s *outputItemState) finalToolArguments(args string) *llm.Event {
+	if s.ItemType != "function_call" || s.ToolCallStopped || s.ToolArgumentsEmitted || args == "" {
+		return nil
+	}
+	s.ToolArgumentsEmitted = true
+	index := s.OutputIndex
+	return &llm.Event{
+		Type:  llm.EventTypeContentBlockDelta,
+		Index: &index,
+		Delta: &llm.EventDelta{
+			Type:        llm.EventDeltaTypeInputJSON,
+			PartialJSON: args,
+		},
+	}
 }
 
 // hasTextPart reports whether this item streamed an output_text part, meaning
@@ -336,7 +354,9 @@ func (s *openaiStreamIterator) processOpenAIEvent(event responses.ResponseStream
 		if !ok || itemState.ItemType != "function_call" {
 			return nil, fmt.Errorf("received function call arguments delta for non-function-call item at index %d", outputIdx)
 		}
-		itemState.ToolArgumentsJson += data.Delta
+		if data.Delta != "" {
+			itemState.ToolArgumentsEmitted = true
+		}
 
 		diveEvents = append(diveEvents, &llm.Event{
 			Type:  llm.EventTypeContentBlockDelta,
@@ -576,8 +596,10 @@ func (s *openaiStreamIterator) processOpenAIEvent(event responses.ResponseStream
 
 	case responses.ResponseFunctionCallArgumentsDoneEvent:
 		outputIdx := int(data.OutputIndex)
-		if item, ok := s.outputItemsState[outputIdx]; ok && item.ItemType == "function_call" {
-			item.ToolArgumentsJson = data.Arguments
+		if item, ok := s.outputItemsState[outputIdx]; ok {
+			if event := item.finalToolArguments(data.Arguments); event != nil {
+				diveEvents = append(diveEvents, event)
+			}
 		}
 
 	case responses.ResponseOutputItemDoneEvent:
@@ -688,9 +710,16 @@ func (s *openaiStreamIterator) processOpenAIEvent(event responses.ResponseStream
 			}
 		}
 
-		// Close every block this item opened, after any metadata the done
-		// event contributed to them.
+		// Close every block after any metadata or final tool input has been emitted.
 		if itemState, ok := s.outputItemsState[outputIdx]; ok {
+			if data.Item.Type == "function_call" {
+				call := data.Item.AsFunctionCall()
+				if call.Status == "" || call.Status == responses.ResponseFunctionToolCallStatusCompleted {
+					if event := itemState.finalToolArguments(call.Arguments); event != nil {
+						diveEvents = append(diveEvents, event)
+					}
+				}
+			}
 			diveEvents = append(diveEvents, itemState.closeOpenBlocks()...)
 			itemState.IsComplete = true
 		}

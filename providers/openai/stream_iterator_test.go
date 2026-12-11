@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/deepnoodle-ai/dive/llm"
@@ -364,6 +365,60 @@ func TestStreamIteratorClosesDanglingBlocks(t *testing.T) {
 			message := accumulator.Response().Message()
 			assert.Equal(t, 1, len(message.Content))
 			assert.Equal(t, tc.content, message.Content[0].Type())
+		})
+	}
+}
+
+func TestStreamIteratorFunctionArgumentsFromFinalEvents(t *testing.T) {
+	created := `{"type":"response.created","response":{"id":"resp_1","model":"fixture","status":"in_progress"}}`
+	added := `{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"lookup","arguments":"","status":"in_progress"}}`
+	first := `{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{\"q\":"}`
+	second := `{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"\"example\"}"}`
+	argumentsDone := `{"type":"response.function_call_arguments.done","item_id":"fc_1","output_index":0,"arguments":"{\"q\":\"example\"}"}`
+	itemDone := `{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"q\":\"example\"}","status":"completed"}}`
+	completed := `{"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`
+	for _, tc := range []struct {
+		name           string
+		middle         []string
+		argumentEvents int
+	}{
+		{"arguments done", []string{argumentsDone}, 1},
+		{"output item done", []string{itemDone}, 1},
+		{"both completions", []string{argumentsDone, itemDone}, 1},
+		{"streamed arguments", []string{first, second, argumentsDone, itemDone}, 2},
+		{"incomplete item", []string{strings.Replace(itemDone, "completed", "incomplete", 1)}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payloads := append([]string{created, added}, tc.middle...)
+			payloads = append(payloads, completed)
+			iterator := newOpenAIStreamIterator(
+				&mockStreamSource{events: parseStreamPayloads(t, payloads...)}, &llm.Config{},
+			)
+			defer iterator.Close()
+			accumulator := llm.NewResponseAccumulator()
+			deltas, stops := 0, 0
+			for iterator.Next() {
+				event := iterator.Event()
+				if event.Type == llm.EventTypeContentBlockDelta && event.Delta.Type == llm.EventDeltaTypeInputJSON {
+					assert.Equal(t, stops, 0, "tool input must precede the block stop")
+					deltas++
+				}
+				if event.Type == llm.EventTypeContentBlockStop {
+					stops++
+				}
+				assert.NoError(t, accumulator.AddEvent(event))
+			}
+			assert.NoError(t, iterator.Err())
+			assert.Equal(t, deltas, tc.argumentEvents)
+			assert.Equal(t, stops, 1)
+			calls := accumulator.Response().ToolCalls()
+			if len(calls) != 1 {
+				t.Fatalf("expected one accumulated tool call, got %d", len(calls))
+			}
+			assert.Equal(t, calls[0].ID, "call_1")
+			if tc.argumentEvents > 0 {
+				assert.Equal(t, string(calls[0].Input), `{"q":"example"}`)
+			}
 		})
 	}
 }
