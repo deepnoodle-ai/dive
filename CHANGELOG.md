@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **OpenAI Responses tool input.** Preserve arguments delivered only by a
+  completion event, without replaying incremental arguments.
+
 ## [1.46.0] - 2026-11-19
 
 ### Added
