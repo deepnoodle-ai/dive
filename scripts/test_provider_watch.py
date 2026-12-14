@@ -717,6 +717,36 @@ class CatalogGapTests(unittest.TestCase):
     the behaviour that catches the next one.
     """
 
+    def test_markdown_heading_ids_do_not_become_catalog_gaps(self) -> None:
+        url = "https://ai.google.dev/gemini-api/docs/deprecations"
+        heading = '### Deprecated models {% id="gemini-2.0-deprecated-models" %}'
+        visible_model = "### gemini-4.2-flash {% id='gemini-4-flash-models' %}"
+        listed_model = "gemini-2.0-flash"
+        individual_id = "gemini-4.2-flash-preview-tts"
+        individual_heading = f'### Gemini 4.2 Flash Preview TTS {{% id="{individual_id}" %}}'
+        markdown = f"{heading}\n{visible_model}\n{individual_heading}\n| `{listed_model}` |\n"
+        client = FakeClient(
+            {url: markdown.encode()},
+            content_type="text/markdown",
+        )
+        document = provider_watch.collect_document(
+            client, provider_watch.DocumentSource("google", "deprecations", url)
+        )
+
+        # Lifecycle differences still display the source lines verbatim.
+        self.assertIn(heading, document["signals"])
+        self.assertIn(visible_model, document["signals"])
+        self.assertEqual(
+            document["model_tokens"], ["Gemini", listed_model, "gemini-4.2-flash", individual_id]
+        )
+        self.assertEqual(
+            provider_watch.catalog_gaps(
+                {"google": {"documents": {"deprecations": document}}},
+                {"providers": {"google": {"models": [listed_model]}}},
+            ),
+            {"google": ["gemini-4.2-flash", individual_id]},
+        )
+
     def gap_snapshot(
         self,
         *,
