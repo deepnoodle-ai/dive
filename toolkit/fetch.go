@@ -20,7 +20,7 @@ const (
 	// DefaultFetchMaxSize is the default maximum content size in runes (500k).
 	DefaultFetchMaxSize = 1024 * 500
 
-	// DefaultFetchMaxRetries is the default number of retry attempts on failure.
+	// DefaultFetchMaxRetries is a suggested retry budget for callers that opt in.
 	DefaultFetchMaxRetries = 1
 
 	// DefaultFetchTimeout is the default request timeout duration.
@@ -77,7 +77,7 @@ type FetchToolOptions struct {
 	MaxSize int `json:"max_size,omitempty"`
 
 	// MaxRetries is the number of retry attempts on transient failures.
-	// Defaults to [DefaultFetchMaxRetries] (1 retry).
+	// Zero disables retries. Use [DefaultFetchMaxRetries] for one retry.
 	MaxRetries int `json:"max_retries,omitempty"`
 
 	// Timeout is the maximum duration for the HTTP request.
@@ -242,14 +242,20 @@ func (t *FetchTool) Call(ctx context.Context, req *fetch.Request) (*dive.ToolRes
 		defer cancel()
 	}
 
-	// Retry only errors fetch.IsRetryable accepts; a 404 or 403
-	// will not change on a second try.
+	// Apply the same transient-status policy whether the fetcher returned
+	// the status as an error or as a parsed response.
 	var response *fetch.Response
 	attempts := 0
 	err := retry.DoSimple(ctx, func() error {
 		attempts++
 		var err error
 		response, err = t.fetcher.Fetch(ctx, req)
+		if err == nil && response != nil {
+			statusErr := &fetch.Error{StatusCode: response.StatusCode}
+			if statusErr.Retryable() {
+				return statusErr
+			}
+		}
 		return err
 	}, retry.WithMaxAttempts(t.maxRetries+1), retry.WithRetryIf(fetch.IsRetryable))
 

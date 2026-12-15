@@ -3,9 +3,11 @@ package toolkit
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -284,5 +286,69 @@ func TestFetchTool_RetriesOnlyTransientErrors(t *testing.T) {
 		assert.True(t, result.IsError)
 		assert.Equal(t, tt.calls, fetcher.calls, "status %d", tt.status)
 		assert.Contains(t, result.Content[0].Text, fmt.Sprintf("after %d attempts", tt.calls))
+	}
+}
+
+type fetchRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f fetchRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestFetchTool_RetriesTransientHTTPResponses(t *testing.T) {
+	const testURL = "https://192.0.2.15/"
+	tests := []struct {
+		name      string
+		status    int
+		mediaType string
+		attempts  int
+		exhausted bool
+		noRetry   bool
+	}{
+		{name: "429 plain text", status: http.StatusTooManyRequests, mediaType: "text/plain", attempts: 2},
+		{name: "503 plain text", status: http.StatusServiceUnavailable, mediaType: "text/plain", attempts: 2},
+		{name: "502 HTML", status: http.StatusBadGateway, mediaType: "text/html", attempts: 2},
+		{name: "503 exhausted", status: http.StatusServiceUnavailable, mediaType: "text/plain", attempts: 2, exhausted: true},
+		{name: "429 without retries", status: http.StatusTooManyRequests, mediaType: "text/plain", attempts: 1, exhausted: true, noRetry: true},
+		{name: "404 HTML", status: http.StatusNotFound, mediaType: "text/html", attempts: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			client := &http.Client{Transport: fetchRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				status, mediaType, body := tt.status, tt.mediaType, "<p>first response</p>"
+				if calls > 1 && !tt.exhausted {
+					status, mediaType, body = http.StatusOK, "text/html", "<p>recovered page</p>"
+				}
+				return &http.Response{
+					StatusCode: status,
+					Header:     http.Header{"Content-Type": []string{mediaType}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    req,
+				}, nil
+			})}
+			maxRetries := 1
+			if tt.noRetry {
+				maxRetries = 0
+			}
+			tool := &FetchTool{
+				fetcher:    fetch.NewHTTPFetcher(fetch.HTTPFetcherOptions{Client: client}),
+				maxSize:    DefaultFetchMaxSize,
+				maxRetries: maxRetries,
+			}
+			result, err := tool.Call(context.Background(), &fetch.Request{URL: testURL})
+			assert.NoError(t, err)
+			assert.Equal(t, calls, tt.attempts)
+			assert.Equal(t, result.IsError, tt.exhausted)
+			switch {
+			case tt.exhausted:
+				assert.Contains(t, result.Content[0].Text, fmt.Sprintf("status %d", tt.status))
+			case tt.attempts > 1:
+				assert.Contains(t, result.Content[0].Text, "recovered page")
+			default:
+				assert.Contains(t, result.Content[0].Text, "first response")
+			}
+		})
 	}
 }
