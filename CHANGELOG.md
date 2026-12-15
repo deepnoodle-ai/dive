@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **WebFetch retries transient HTTP responses.** Parsed retryable HTTP statuses now use
+  the configured retry budget and return a tool error if it is exhausted.
+
 ## [1.46.0] - 2026-11-19
 
 ### Added
