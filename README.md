@@ -379,6 +379,8 @@ into pipelines, fan-out/fan-in patterns, and other structured execution flows.
 
 ## Contributing
 
+Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you open a pull request.
+
 Questions and ideas: [GitHub Discussions](https://github.com/deepnoodle-ai/dive/discussions)
 
 Bugs and PRs: [GitHub Issues](https://github.com/deepnoodle-ai/dive/issues)
