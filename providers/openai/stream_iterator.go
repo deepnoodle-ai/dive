@@ -847,8 +847,10 @@ func reasoningContentTexts(reasoning responses.ResponseReasoningItem) []string {
 // block lifecycle. It runs before message_delta, keeping the
 // content_block_stop → message_delta → message_stop order the other providers
 // emit.
-// Only a successfully completed response can confirm held arguments when no
-// item-level terminal event arrived.
+//
+// completed is true only for response.completed. Then the held arguments of
+// a function call that got no output_item.done are sent before its block
+// closes. Otherwise they are dropped.
 func (s *openaiStreamIterator) closeDanglingBlocks(completed bool) []*llm.Event {
 	outputIndexes := make([]int, 0, len(s.outputItemsState))
 	for outputIdx := range s.outputItemsState {
