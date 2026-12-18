@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/deepnoodle-ai/dive/llm"
@@ -45,9 +46,13 @@ type outputItemState struct {
 	IsComplete  bool
 
 	// For function_call
-	ToolCallName      string
-	ToolCallID        string // The 'call_id' (e.g. call_xxxx)
-	ToolArgumentsJson string
+	ToolCallName string
+	ToolCallID   string // The 'call_id' (e.g. call_xxxx)
+	// StreamedToolArguments is the argument text already sent to the
+	// accumulator. PendingToolArguments holds the arguments.done text until
+	// the item or the response confirms the call completed.
+	StreamedToolArguments string
+	PendingToolArguments  string
 	// ToolCallStopped records that the function call's content_block_stop was
 	// emitted, so the block closes exactly once whether the item's done event
 	// or the end of the response closes it.
@@ -113,6 +118,30 @@ func (s *outputItemState) closeOpenBlocks() []*llm.Event {
 		stop()
 	}
 	return events
+}
+
+// finalToolArguments sends the part of a completed call's final arguments
+// that the deltas did not stream. It sends nothing when the final arguments
+// do not start with the streamed text: appending would mix two inputs, so
+// the streamed arguments stand, as they did before final arguments were read.
+func (s *outputItemState) finalToolArguments(args string) *llm.Event {
+	if s.ItemType != "function_call" || s.ToolCallStopped {
+		return nil
+	}
+	if len(args) <= len(s.StreamedToolArguments) || !strings.HasPrefix(args, s.StreamedToolArguments) {
+		return nil
+	}
+	remainder := args[len(s.StreamedToolArguments):]
+	s.StreamedToolArguments = args
+	index := s.OutputIndex
+	return &llm.Event{
+		Type:  llm.EventTypeContentBlockDelta,
+		Index: &index,
+		Delta: &llm.EventDelta{
+			Type:        llm.EventDeltaTypeInputJSON,
+			PartialJSON: remainder,
+		},
+	}
 }
 
 // hasTextPart reports whether this item streamed an output_text part, meaning
@@ -336,7 +365,7 @@ func (s *openaiStreamIterator) processOpenAIEvent(event responses.ResponseStream
 		if !ok || itemState.ItemType != "function_call" {
 			return nil, fmt.Errorf("received function call arguments delta for non-function-call item at index %d", outputIdx)
 		}
-		itemState.ToolArgumentsJson += data.Delta
+		itemState.StreamedToolArguments += data.Delta
 
 		diveEvents = append(diveEvents, &llm.Event{
 			Type:  llm.EventTypeContentBlockDelta,
@@ -576,8 +605,11 @@ func (s *openaiStreamIterator) processOpenAIEvent(event responses.ResponseStream
 
 	case responses.ResponseFunctionCallArgumentsDoneEvent:
 		outputIdx := int(data.OutputIndex)
-		if item, ok := s.outputItemsState[outputIdx]; ok && item.ItemType == "function_call" {
-			item.ToolArgumentsJson = data.Arguments
+		if item, ok := s.outputItemsState[outputIdx]; ok {
+			if item.ItemType == "function_call" && !item.ToolCallStopped {
+				// Argument generation ending does not establish that the item completed.
+				item.PendingToolArguments = data.Arguments
+			}
 		}
 
 	case responses.ResponseOutputItemDoneEvent:
@@ -688,9 +720,21 @@ func (s *openaiStreamIterator) processOpenAIEvent(event responses.ResponseStream
 			}
 		}
 
-		// Close every block this item opened, after any metadata the done
-		// event contributed to them.
+		// Close every block after any metadata or final tool input has been emitted.
 		if itemState, ok := s.outputItemsState[outputIdx]; ok {
+			if data.Item.Type == "function_call" {
+				call := data.Item.AsFunctionCall()
+				if call.Status == "" || call.Status == responses.ResponseFunctionToolCallStatusCompleted {
+					args := call.Arguments
+					if args == "" {
+						args = itemState.PendingToolArguments
+					}
+					if event := itemState.finalToolArguments(args); event != nil {
+						diveEvents = append(diveEvents, event)
+					}
+				}
+				itemState.PendingToolArguments = ""
+			}
 			diveEvents = append(diveEvents, itemState.closeOpenBlocks()...)
 			itemState.IsComplete = true
 		}
@@ -710,7 +754,7 @@ func (s *openaiStreamIterator) processOpenAIEvent(event responses.ResponseStream
 		}
 		stopReason := determineStopReason(&data.Response)
 
-		diveEvents = append(diveEvents, s.closeDanglingBlocks()...)
+		diveEvents = append(diveEvents, s.closeDanglingBlocks(true)...)
 		diveEvents = append(diveEvents, &llm.Event{
 			Type: llm.EventTypeMessageDelta,
 			Delta: &llm.EventDelta{
@@ -740,7 +784,7 @@ func (s *openaiStreamIterator) processOpenAIEvent(event responses.ResponseStream
 		}
 		stopReason := determineStopReason(&data.Response)
 
-		diveEvents = append(diveEvents, s.closeDanglingBlocks()...)
+		diveEvents = append(diveEvents, s.closeDanglingBlocks(false)...)
 		diveEvents = append(diveEvents, &llm.Event{
 			Type: llm.EventTypeMessageDelta,
 			Delta: &llm.EventDelta{
@@ -803,7 +847,9 @@ func reasoningContentTexts(reasoning responses.ResponseReasoningItem) []string {
 // block lifecycle. It runs before message_delta, keeping the
 // content_block_stop → message_delta → message_stop order the other providers
 // emit.
-func (s *openaiStreamIterator) closeDanglingBlocks() []*llm.Event {
+// Only a successfully completed response can confirm held arguments when no
+// item-level terminal event arrived.
+func (s *openaiStreamIterator) closeDanglingBlocks(completed bool) []*llm.Event {
 	outputIndexes := make([]int, 0, len(s.outputItemsState))
 	for outputIdx := range s.outputItemsState {
 		outputIndexes = append(outputIndexes, outputIdx)
@@ -812,7 +858,14 @@ func (s *openaiStreamIterator) closeDanglingBlocks() []*llm.Event {
 
 	var events []*llm.Event
 	for _, outputIdx := range outputIndexes {
-		events = append(events, s.outputItemsState[outputIdx].closeOpenBlocks()...)
+		item := s.outputItemsState[outputIdx]
+		if completed {
+			if event := item.finalToolArguments(item.PendingToolArguments); event != nil {
+				events = append(events, event)
+			}
+		}
+		item.PendingToolArguments = ""
+		events = append(events, item.closeOpenBlocks()...)
 	}
 	return events
 }
