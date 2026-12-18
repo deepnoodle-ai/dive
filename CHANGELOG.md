@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **OpenAI Responses tool calls keep their arguments.** A call whose arguments
   arrive only, or only in part, in the final events no longer reaches the tool
   with empty or cut-off input.
+- **WebFetch retries transient HTTP responses.** Parsed retryable HTTP statuses now use
+  the configured retry budget and return a tool error if it is exhausted.
 
 ### Security
 
