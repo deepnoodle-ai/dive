@@ -141,10 +141,12 @@ SENSITIVE_QUERY_RE = re.compile(
 
 FEATURE_TOKEN_RE = re.compile(r"\b[a-z][a-z0-9-]+-20\d{2}-\d{2}-\d{2}\b", re.IGNORECASE)
 ISO_DATE_RE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
-# Google's deprecation tables use category anchors like "gemini-4-models".
-# An individual model's heading anchor can be its only exact spelling in prose.
+# Google's deprecations page, served as Markdown, tags each category heading
+# with an anchor such as "## Gemini 4 models {#gemini-4-models}". The anchor
+# is not a model ID, so it is removed before model extraction. Any other
+# anchor stays, in case it is a model's only exact spelling.
 GOOGLE_MODEL_CATEGORY_ID_RE = re.compile(
-    r'''^(#{1,6} +.*?) +\{%\s*id\s*=\s*(["'])gemini-[a-z0-9.-]+-models\2\s*%\}$''',
+    r"^(#{1,6} +.*?) +\{#gemini-[a-z0-9.-]+-models\}$",
     re.IGNORECASE,
 )
 MODEL_TOKEN_RE = re.compile(
