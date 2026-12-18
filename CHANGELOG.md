@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   arrive only, or only in part, in the final events no longer reaches the tool
   with empty or cut-off input.
 
+### Security
+
+- **OpenTelemetry 1.48.** Fixes GHSA-q7gw-24fr-5p69 in `go.opentelemetry.io/otel/trace`.
+  Also upgrades openai-go v3.111.0 and mcp-go v1.10.0. genai stays at v1.77.0,
+  because v1.78 removes Veo video generation on the Gemini Developer API.
+
 ## [1.46.0] - 2026-11-19
 
 ### Added
