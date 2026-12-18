@@ -30,7 +30,7 @@ func requireGoogleAPIKey(t *testing.T) {
 func createProvider(t *testing.T) *Provider {
 	requireGoogleAPIKey(t)
 
-	provider := New(WithModel(ModelGemini25Flash))
+	provider := New(WithModel(ModelGemini35FlashLite))
 	assert.NotNil(t, provider)
 
 	// Test that the provider can be initialized (which requires API connectivity)
@@ -77,7 +77,7 @@ func TestPromptCachingUsageIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	provider := New(
-		WithModel(ModelGemini25Flash),
+		WithModel(ModelGemini35FlashLite),
 		WithMaxTokens(16),
 	)
 	uniquePrefix := fmt.Sprintf("Dive cache qualification %d. ", time.Now().UnixNano())
@@ -106,7 +106,7 @@ func TestPromptCachingUsageIntegration(t *testing.T) {
 	}
 	assert.NotNil(t, cached, "repeated request should observe a Gemini cache hit")
 	assert.Equal(t, first.Usage.TotalInputTokens(), cached.Usage.TotalInputTokens())
-	expectedCost := TextModelPricing[ModelGemini25Flash].CostOf(&cached.Usage)
+	expectedCost := TextModelPricing[ModelGemini35FlashLite].CostOf(&cached.Usage)
 	assert.NotNil(t, cached.Usage.Cost)
 	assert.Equal(t, expectedCost, *cached.Usage.Cost)
 	t.Logf("Google cache hit: input=%d cached=%d total_input=%d cost=%f",
@@ -583,7 +583,18 @@ func TestStreamingIntegration(t *testing.T) {
 
 	response := accum.Response()
 	assert.NotNil(t, response, "Should have received response")
-	assert.Len(t, response.Content, 1, "Response should have 1 content")
+	// Gemini can end a stream with an empty text part that carries only a
+	// thought signature. The iterator keeps that signed part as its own block,
+	// so expect one text block with the answer and, at most, that one after it.
+	assert.True(t, len(response.Content) >= 1 && len(response.Content) <= 2,
+		"Response should have the answer and at most one signature block")
+	if len(response.Content) == 2 {
+		signature, ok := response.Content[1].(*llm.TextContent)
+		assert.True(t, ok, "Second block should be text")
+		assert.Equal(t, "", signature.Text, "Second block should be empty")
+		assert.NotEqual(t, "", signature.Metadata[googleThoughtSignatureMetadataKey],
+			"Second block should carry a thought signature")
+	}
 
 	content, ok := response.Content[0].(*llm.TextContent)
 	assert.True(t, ok, "Content should be text")
