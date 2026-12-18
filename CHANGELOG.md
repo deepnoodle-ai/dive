@@ -11,8 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **OpenAI Responses tool calls keep their arguments.** A call whose arguments
   arrive only, or only in part, in the final events no longer reaches the tool
   with empty or cut-off input.
-- **WebFetch retries transient HTTP responses.** Parsed retryable HTTP statuses now use
-  the configured retry budget and return a tool error if it is exhausted.
+- **WebFetch reports transient error pages as errors.** A 408, 429 or 5xx page is retried
+  within `MaxRetries`, then returned as a tool error, not as page text. **Behavior change:**
+  with the default `MaxRetries` of 0 this error comes on the first attempt; set it to retry.
 
 ### Security
 
