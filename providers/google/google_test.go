@@ -590,7 +590,9 @@ func TestStreamingIntegration(t *testing.T) {
 		"Response should have the answer and at most one signature block")
 	if len(response.Content) == 2 {
 		signature, ok := response.Content[1].(*llm.TextContent)
-		assert.True(t, ok, "Second block should be text")
+		if !ok {
+			t.Fatalf("second block is %T, want *llm.TextContent", response.Content[1])
+		}
 		assert.Equal(t, "", signature.Text, "Second block should be empty")
 		assert.NotEqual(t, "", signature.Metadata[googleThoughtSignatureMetadataKey],
 			"Second block should carry a thought signature")
