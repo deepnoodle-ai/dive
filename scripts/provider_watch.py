@@ -141,6 +141,14 @@ SENSITIVE_QUERY_RE = re.compile(
 
 FEATURE_TOKEN_RE = re.compile(r"\b[a-z][a-z0-9-]+-20\d{2}-\d{2}-\d{2}\b", re.IGNORECASE)
 ISO_DATE_RE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
+# Google's deprecations page, served as Markdown, tags each category heading
+# with an anchor such as "## Gemini 4 models {#gemini-4-models}". The anchor
+# is not a model ID, so it is removed before model extraction. Any other
+# anchor stays, in case it is a model's only exact spelling.
+GOOGLE_MODEL_CATEGORY_ID_RE = re.compile(
+    r"^(#{1,6} +.*?) +\{#gemini-[a-z0-9.-]+-models\}$",
+    re.IGNORECASE,
+)
 MODEL_TOKEN_RE = re.compile(
     r"\b(?:"
     r"(?:anthropic|deepseek|google|mistral|openai|x-ai)/[a-z0-9][a-z0-9._:/-]*|"
@@ -552,6 +560,11 @@ def collect_document(client: HTTPClient, source: DocumentSource) -> dict[str, An
             signals = sorted(set(signals).union(links))
 
     semantic_text = "\n".join(signals)
+    model_text = semantic_text
+    if source.provider == "google":
+        model_text = "\n".join(
+            GOOGLE_MODEL_CATEGORY_ID_RE.sub(r"\1", line) for line in signals
+        )
     return {
         "status": "ok",
         "url": source.url,
@@ -560,7 +573,7 @@ def collect_document(client: HTTPClient, source: DocumentSource) -> dict[str, An
         "raw_sha256": raw_hash,
         "semantic_sha256": sha256_text(semantic_text),
         "signals": signals,
-        "model_tokens": sorted(set(MODEL_TOKEN_RE.findall(semantic_text))),
+        "model_tokens": sorted(set(MODEL_TOKEN_RE.findall(model_text))),
         # Lowercased so a header capitalized in prose still matches the flag
         # ids in Dive's catalogs and in classify_document_change.
         "feature_tokens": sorted(
