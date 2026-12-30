@@ -33,8 +33,9 @@ _inside_ `experimental/` may change. The experimental packages add more tools,
 permissions, and a CLI similar to Claude Code. Use experimental code as
 inspiration, copy and modify it, or use it directly.
 
-Dive is developed by [Deep Noodle](https://deepnoodle.ai) and is used in
-multiple production AI deployments.
+Dive is developed by [Deep Noodle](https://deepnoodle.ai), the makers of
+[Mobius](https://mobiusops.com), and is used in multiple production AI
+deployments.
 
 ```go
 agent, err := dive.NewAgent(dive.AgentOptions{
